@@ -4,11 +4,11 @@
    ========================================================================== */
 
 // 1. CONFIGURATION — PASTE YOUR 3 REMAINING KEYS BELOW
-const SUPABASE_URL = 'https://nnzdzjgfoaereundbxwc.supabase.co';
-const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY';
+const SUPABASE_URL = 'https://mnzdzjgfoaereumdbxwc.supabase.co/rest/v1/';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1uemR6amdmb2FlcmV1bWRieHdjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwODE5ODcsImV4cCI6MjExMTY1Nzk4N30.dFXlgflwE2Us_3rn_BsrSLSaLd3tQr-3cxG4H1p95mU';
 
-const EMAILJS_PUBLIC_KEY = 'YOUR_EMAILJS_PUBLIC_KEY';
-const EMAILJS_SERVICE_ID = 'YOUR_EMAILJS_SERVICE_ID';
+const EMAILJS_PUBLIC_KEY = 'n7Xr_AjoVjFVLlHuI';
+const EMAILJS_SERVICE_ID = 'service_9kozram';
 const EMAILJS_TEMPLATE_ID = 'template_lzccbfm';
 
 // Initialize Supabase & EmailJS clients
