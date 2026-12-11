@@ -1,64 +1,43 @@
 /* ==========================================================================
-   ROYAL ROBOT MAIL - CONSOLIDATED JAVASCRIPT
-   Strict Role Separation & Integrated Test Datasets
+   ROYAL ROBOT MAIL - CONSOLIDATED JAVASCRIPT (SUPABASE + EMAILJS + REALTIME)
+   Strict Role Separation: Customer Flow vs. Worker Flow
    ========================================================================== */
 
+// 1. CONFIGURATION — PASTE YOUR 3 REMAINING KEYS BELOW
+const SUPABASE_URL = 'https://nnzdzjgfoaereundbxwc.supabase.co';
+const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY';
+
+const EMAILJS_PUBLIC_KEY = 'YOUR_EMAILJS_PUBLIC_KEY';
+const EMAILJS_SERVICE_ID = 'YOUR_EMAILJS_SERVICE_ID';
+const EMAILJS_TEMPLATE_ID = 'template_lzccbfm';
+
+// Initialize Supabase & EmailJS clients
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+if (window.emailjs) {
+    emailjs.init({ publicKey: EMAILJS_PUBLIC_KEY });
+}
 
 /* =======================================
-   CUSTOMER TEST DATA
+   HELPER: UNIQUE QR TOKEN & 4-DIGIT PIN
    ======================================= */
-const customers = [
-    {
-        name: "Sarah Johnson",
-        email: "sarah.johnson@royalrobotmail.com",
-        phone: "+44 7700 900111",
-        officeRoom: "Y8-204",
-        password: "Sarah123!",
-        trackingNumber: "RRM001",
-        status: "Processing"
-    },
-    {
-        name: "Michael Brown",
-        email: "michael.brown@royalrobotmail.com",
-        phone: "+44 7700 900222",
-        officeRoom: "Y8-118",
-        password: "Michael123!",
-        trackingNumber: "RRM002",
-        status: "Out for Delivery"
-    },
-    {
-        name: "Emma Wilson",
-        email: "emma.wilson@royalrobotmail.com",
-        phone: "+44 7700 900333",
-        officeRoom: "Y8-307",
-        password: "Emma123!",
-        trackingNumber: "RRM003",
-        status: "Delivered"
+function generateDeliveryCredentials() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const part1 = Math.floor(1000 + Math.random() * 9000);
+    let part2 = '';
+    for (let i = 0; i < 4; i++) {
+        part2 += chars.charAt(Math.floor(Math.random() * chars.length));
     }
-];
+    const qrToken = `RRM-${part1}-${part2}`;
+    const backupPin = String(Math.floor(1000 + Math.random() * 9000));
+    const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(qrToken)}`;
 
-/* =======================================
-   WORKER TEST DATA
-   ======================================= */
-const workers = [
-    {
-        workerId: "WRK001",
-        name: "John Miller",
-        role: "Delivery Coordinator",
-        password: "Worker123!"
-    },
-    {
-        workerId: "WRK002",
-        name: "Alice Carter",
-        role: "Parcel Operations Manager",
-        password: "Admin123!"
-    }
-];
+    return { qrToken, backupPin, qrCodeUrl };
+}
 
 /* =======================================
    ROLE-BASED ROUTE GUARD & INITIALIZATION
    ======================================= */
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
     const body = document.body;
     const activeRole = sessionStorage.getItem('rrm_role');
 
@@ -68,11 +47,12 @@ document.addEventListener('DOMContentLoaded', () => {
             window.location.href = 'worker-dashboard.html';
             return;
         }
-        if (activeRole !== 'customer') {
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (!session && activeRole !== 'customer') {
             window.location.href = 'login.html';
             return;
         }
-        initTrackingPage();
+        await initTrackingPage(session);
     }
 
     if (body.classList.contains('page-worker-dashboard')) {
@@ -80,7 +60,7 @@ document.addEventListener('DOMContentLoaded', () => {
             window.location.href = 'worker-login.html';
             return;
         }
-        initWorkerDashboard();
+        await initWorkerDashboard();
     }
 
     if (body.classList.contains('page-register') && activeRole === 'worker') {
@@ -185,7 +165,7 @@ function handleTrackingSearch(event) {
 }
 
 /* =======================================
-   CUSTOMER LOGIN LOGIC
+   CUSTOMER LOGIN LOGIC (SUPABASE AUTH)
    ======================================= */
 function validateLoginField(fieldId) {
     const input = document.getElementById(fieldId);
@@ -212,7 +192,7 @@ function validateLoginField(fieldId) {
     return isValid;
 }
 
-function handleLoginSubmit(e) {
+async function handleLoginSubmit(e) {
     e.preventDefault();
     const isEmailValid = validateLoginField('email');
     const isPasswordValid = validateLoginField('password');
@@ -225,40 +205,38 @@ function handleLoginSubmit(e) {
     const emailVal = document.getElementById('email').value.trim().toLowerCase();
     const passwordVal = document.getElementById('password').value;
 
-    // Authenticate strictly against the Customer Test Dataset
-    const matchedCustomer = customers.find(
-        (c) => c.email.toLowerCase() === emailVal && c.password === passwordVal
-    );
+    const { data, error } = await supabaseClient.auth.signInWithPassword({
+        email: emailVal,
+        password: passwordVal
+    });
 
-    if (matchedCustomer) {
-        // Store isolated Customer session and parcel tracking details
-        sessionStorage.setItem('rrm_role', 'customer');
-        sessionStorage.setItem('rrm_customer_name', matchedCustomer.name);
-        sessionStorage.setItem('rrm_customer_user', matchedCustomer.email);
-        sessionStorage.setItem('rrm_office_room', matchedCustomer.officeRoom);
-        sessionStorage.setItem('rrm_parcel_id', matchedCustomer.trackingNumber);
-        sessionStorage.setItem('rrm_parcel_status', matchedCustomer.status);
-
-        window.location.href = 'tracking.html';
-    } else {
+    if (error || !data.user) {
         const emailInput = document.getElementById('email');
         const passwordInput = document.getElementById('password');
         if (emailInput) emailInput.classList.add('input-error');
         if (passwordInput) passwordInput.classList.add('input-error');
         showNotification(
             'Authentication Failed',
-            'Invalid customer email or password. Please use a valid customer account.'
+            error?.message || 'Invalid customer email or password. Please use a valid customer account.'
         );
+        return;
     }
+
+    sessionStorage.setItem('rrm_role', 'customer');
+    sessionStorage.setItem('rrm_customer_user', data.user.email);
+    window.location.href = 'tracking.html';
 }
 
-function handleCustomerLogout() {
+async function handleCustomerLogout() {
+    await supabaseClient.auth.signOut();
     sessionStorage.removeItem('rrm_role');
     sessionStorage.removeItem('rrm_customer_name');
     sessionStorage.removeItem('rrm_customer_user');
     sessionStorage.removeItem('rrm_office_room');
     sessionStorage.removeItem('rrm_parcel_id');
     sessionStorage.removeItem('rrm_parcel_status');
+    sessionStorage.removeItem('rrm_lookup_parcel_id');
+    sessionStorage.removeItem('rrm_lookup_office_room');
     window.location.href = 'index.html';
 }
 
@@ -273,9 +251,10 @@ function closeForgotModal() {
     if (modal) modal.classList.add('hidden');
 }
 
-function handleForgotSubmit(e) {
+async function handleForgotSubmit(e) {
     e.preventDefault();
-    const email = document.getElementById('forgotEmail').value;
+    const email = document.getElementById('forgotEmail').value.trim();
+    await supabaseClient.auth.resetPasswordForEmail(email);
     closeForgotModal();
     showNotification('Password Reset', `Instructions to reset your password have been sent to ${email}.`);
 }
@@ -355,7 +334,7 @@ function handleStep1Next(e) {
 }
 
 // Step 2 Submit Button Handler -> Redirects directly to tracking.html
-function handleStep2Submit(e) {
+async function handleStep2Submit(e) {
     e.preventDefault();
 
     const isOfficeValid = validateRegField('officeRoom');
@@ -370,17 +349,33 @@ function handleStep2Submit(e) {
 
     const firstNameVal = document.getElementById('firstName').value.trim();
     const lastNameVal = document.getElementById('lastName').value.trim();
-    const emailVal = document.getElementById('email').value.trim();
+    const emailVal = document.getElementById('email').value.trim().toLowerCase();
+    const phoneVal = document.getElementById('phone').value.trim();
     const officeRoomVal = document.getElementById('officeRoom').value.trim().toUpperCase();
-    const lookupParcel = sessionStorage.getItem('rrm_lookup_parcel_id') || 'RRM004';
+    const passwordVal = document.getElementById('password').value;
 
-    // Authenticate newly registered customer and redirect directly to Customer Tracking Page
+    const { error } = await supabaseClient.auth.signUp({
+        email: emailVal,
+        password: passwordVal,
+        options: {
+            data: {
+                first_name: firstNameVal,
+                last_name: lastNameVal,
+                phone_number: phoneVal,
+                office_room: officeRoomVal
+            }
+        }
+    });
+
+    if (error) {
+        showNotification('Registration Error', error.message);
+        return;
+    }
+
     sessionStorage.setItem('rrm_role', 'customer');
     sessionStorage.setItem('rrm_customer_name', `${firstNameVal} ${lastNameVal}`);
     sessionStorage.setItem('rrm_customer_user', emailVal);
     sessionStorage.setItem('rrm_office_room', officeRoomVal);
-    sessionStorage.setItem('rrm_parcel_id', lookupParcel);
-    sessionStorage.setItem('rrm_parcel_status', 'Processing');
 
     window.location.href = 'tracking.html';
 }
@@ -431,7 +426,7 @@ function handleBackClick() {
 }
 
 /* =======================================
-   TRACKING PAGE LOGIC
+   TRACKING PAGE LOGIC (LIVE + REALTIME)
    ======================================= */
 const StateConfigs = {
     delivered: {
@@ -481,25 +476,51 @@ function mapStatusToStateKey(statusText) {
     return 'delivered';
 }
 
-function initTrackingPage() {
-    const savedParcelId = sessionStorage.getItem('rrm_parcel_id');
-    const savedStatus = sessionStorage.getItem('rrm_parcel_status');
-    const savedOfficeRoom = sessionStorage.getItem('rrm_office_room');
-    const savedCustomerName = sessionStorage.getItem('rrm_customer_name');
+async function initTrackingPage(session) {
+    const userEmail = session?.user?.email || sessionStorage.getItem('rrm_customer_user');
+    const lookupParcel = sessionStorage.getItem('rrm_lookup_parcel_id');
 
-    const trackingDisplay = document.getElementById('tracking-id-value');
-    if (savedParcelId && trackingDisplay) {
-        trackingDisplay.innerText = savedParcelId;
+    let query = supabaseClient
+        .from('deliveries')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+    if (lookupParcel) {
+        query = query.eq('tracking_id', lookupParcel);
+    } else if (userEmail) {
+        query = query.ilike('recipient_email', userEmail);
     }
 
-    // Apply the logged-in customer's exact parcel status
-    const stateKey = mapStatusToStateKey(savedStatus);
+    const { data: deliveries } = await query;
+    const activeDelivery = deliveries && deliveries.length > 0 ? deliveries[0] : null;
+
+    if (activeDelivery) {
+        renderTrackingDelivery(activeDelivery);
+        supabaseClient
+            .channel('customer-parcel-live')
+            .on(
+                'postgres_changes',
+                { event: 'UPDATE', schema: 'public', table: 'deliveries', filter: `tracking_id=eq.${activeDelivery.tracking_id}` },
+                (payload) => renderTrackingDelivery(payload.new)
+            )
+            .subscribe();
+    } else {
+        const trackingDisplay = document.getElementById('tracking-id-value');
+        if (trackingDisplay) trackingDisplay.innerText = lookupParcel || 'NO ACTIVE PARCEL';
+        setDemoState('processing');
+    }
+}
+
+function renderTrackingDelivery(delivery) {
+    const trackingDisplay = document.getElementById('tracking-id-value');
+    if (trackingDisplay) trackingDisplay.innerText = delivery.tracking_id;
+
+    const stateKey = mapStatusToStateKey(delivery.status);
     setDemoState(stateKey);
 
-    // Append customer & office context to subtitle while preserving exact layout
     const subtitleEl = document.getElementById('hero-subtitle');
-    if (subtitleEl && savedCustomerName && savedOfficeRoom) {
-        subtitleEl.innerText = `${StateConfigs[stateKey].subtitle} (${savedCustomerName} - Room ${savedOfficeRoom})`;
+    if (subtitleEl) {
+        subtitleEl.innerText = `${StateConfigs[stateKey].subtitle} (${delivery.recipient_name} - Room ${delivery.room})`;
     }
 }
 
@@ -540,7 +561,7 @@ function setDemoState(stateKey) {
 function copyTrackingNo() {
     const trackingNo = document.getElementById('tracking-id-value').innerText;
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(trackingNo).catch(() => { });
+        navigator.clipboard.writeText(trackingNo).catch(() => {});
     } else {
         const tempInput = document.createElement('textarea');
         tempInput.value = trackingNo;
@@ -552,7 +573,7 @@ function copyTrackingNo() {
 }
 
 /* =======================================
-   WORKER LOGIN LOGIC
+   WORKER LOGIN LOGIC (SUPABASE RPC)
    ======================================= */
 function validateWorkerField(fieldId) {
     const input = document.getElementById(fieldId);
@@ -579,32 +600,25 @@ function validateWorkerField(fieldId) {
     return isValid;
 }
 
-function handleWorkerLoginSubmit(e) {
+async function handleWorkerLoginSubmit(e) {
     e.preventDefault();
     const isIdValid = validateWorkerField('workerId');
     const isPassValid = validateWorkerField('workerPassword');
 
     if (!isIdValid || !isPassValid) {
-        showNotification('Staff Authentication Error', 'Please enter your Worker ID and Password.');
+        showNotification('Staff Authentication Error', 'Please enter a valid Worker ID and Password.');
         return;
     }
 
     const workerIdVal = document.getElementById('workerId').value.trim().toUpperCase();
     const workerPassVal = document.getElementById('workerPassword').value;
 
-    // Authenticate strictly against the Worker Test Dataset
-    const matchedWorker = workers.find(
-        (w) => w.workerId.toUpperCase() === workerIdVal && w.password === workerPassVal
-    );
+    const { data, error } = await supabaseClient.rpc('verify_worker_login', {
+        p_worker_id: workerIdVal,
+        p_password: workerPassVal
+    });
 
-    if (matchedWorker) {
-        // Establish isolated Worker session and redirect strictly to Worker Dashboard
-        sessionStorage.setItem('rrm_role', 'worker');
-        sessionStorage.setItem('rrm_worker_id', matchedWorker.workerId);
-        sessionStorage.setItem('rrm_worker_name', matchedWorker.name);
-        sessionStorage.setItem('rrm_worker_role', matchedWorker.role);
-        window.location.href = 'worker-dashboard.html';
-    } else {
+    if (error || !data || data.length === 0) {
         const idInput = document.getElementById('workerId');
         const passInput = document.getElementById('workerPassword');
         if (idInput) idInput.classList.add('input-error');
@@ -613,7 +627,15 @@ function handleWorkerLoginSubmit(e) {
             'Staff Access Denied',
             'Invalid Worker ID or Password. Please use authorized worker credentials.'
         );
+        return;
     }
+
+    const worker = data[0];
+    sessionStorage.setItem('rrm_role', 'worker');
+    sessionStorage.setItem('rrm_worker_id', worker.worker_id);
+    sessionStorage.setItem('rrm_worker_name', worker.full_name);
+    sessionStorage.setItem('rrm_worker_role', worker.role);
+    window.location.href = 'worker-dashboard.html';
 }
 
 function handleWorkerLogout() {
@@ -625,56 +647,12 @@ function handleWorkerLogout() {
 }
 
 /* =======================================
-   WORKER DASHBOARD LOGIC
+   WORKER DASHBOARD LOGIC (LIVE + EMAILJS)
    ======================================= */
 const DashboardData = {
     emergencyStop: false,
-
-    compartments: [
-        {
-            number: 1,
-            recipient: 'Sarah Johnson',
-            contents: 'Parcel (RRM001)',
-            status: 'Processing',
-            doorState: 'Locked',
-            collectionState: 'Pending',
-            verification: 'QR Code Issued'
-        },
-        {
-            number: 2,
-            recipient: 'Michael Brown',
-            contents: 'Parcel (RRM002)',
-            status: 'Out for Delivery',
-            doorState: 'Locked',
-            collectionState: 'Awaiting Collection',
-            verification: 'QR Code Issued'
-        },
-        {
-            number: 3,
-            recipient: 'Emma Wilson',
-            contents: 'Parcel (RRM003)',
-            status: 'Delivered',
-            doorState: 'Closed',
-            collectionState: 'Collected',
-            verification: 'Verified'
-        },
-        {
-            number: 4,
-            recipient: '',
-            contents: '',
-            status: 'Empty',
-            doorState: 'Closed',
-            collectionState: 'Empty',
-            verification: 'Not Assigned'
-        }
-    ],
-
-    dispatchQueue: [
-        { recipient: 'Michael Brown (RRM002)', room: 'Y8-118', priority: 'High' },
-        { recipient: 'Sarah Johnson (RRM001)', room: 'Y8-204', priority: 'Normal' },
-        { recipient: 'Emma Wilson (RRM003)', room: 'Y8-307', priority: 'Normal' }
-    ],
-
+    compartments: [],
+    dispatchQueue: [],
     failedDeliveries: [
         {
             id: 'FD-1',
@@ -693,7 +671,7 @@ const DashboardData = {
     ]
 };
 
-function initWorkerDashboard() {
+async function initWorkerDashboard() {
     const workerBadge = document.getElementById('worker-badge-id');
     const savedWorkerId = sessionStorage.getItem('rrm_worker_id');
     const savedWorkerName = sessionStorage.getItem('rrm_worker_name');
@@ -701,14 +679,52 @@ function initWorkerDashboard() {
 
     if (workerBadge && savedWorkerId) {
         workerBadge.textContent = savedWorkerName
-            ? `${savedWorkerName} (${savedWorkerId})  ${savedWorkerRole}`
+            ? `${savedWorkerName} (${savedWorkerId}) • ${savedWorkerRole}`
             : `Staff ID: ${savedWorkerId}`;
     }
+
+    injectVerificationKioskBar();
+    await refreshWorkerDashboardData();
+
+    supabaseClient
+        .channel('worker-dashboard-live')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'deliveries' }, () => refreshWorkerDashboardData())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'compartments' }, () => refreshWorkerDashboardData())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'robot_status' }, () => refreshWorkerDashboardData())
+        .subscribe();
+}
+
+async function refreshWorkerDashboardData() {
+    const [delivRes, compRes, robotRes] = await Promise.all([
+        supabaseClient.from('deliveries').select('*').order('queue_order', { ascending: true }),
+        supabaseClient.from('compartments').select('*').order('compartment_number', { ascending: true }),
+        supabaseClient.from('robot_status').select('*').eq('id', 1).single()
+    ]);
+
+    if (delivRes.data) DashboardData.dispatchQueue = delivRes.data;
+    if (compRes.data) DashboardData.compartments = compRes.data;
+    if (robotRes.data) applyRobotStatusToUI(robotRes.data);
 
     renderCompartments();
     renderDispatchQueue();
     renderFailedDeliveries();
     renderCollections();
+}
+
+function applyRobotStatusToUI(robot) {
+    DashboardData.emergencyStop = robot.emergency_stop;
+    const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+
+    setText('robot-status-val', robot.status);
+    setText('robot-location-val', robot.current_location);
+    setText('robot-dest-val', robot.destination);
+    setText('robot-eta-val', robot.eta);
+    setText('nav-floor-val', robot.floor);
+    setText('nav-corridor-val', robot.corridor);
+    setText('nav-room-val', robot.target_room);
+    setText('nav-route-val', robot.route_state);
+    setText('bat-charging-val', robot.charging_state);
+    setText('bat-dock-val', robot.dock_state);
 }
 
 function showFeedback(text) {
@@ -718,76 +734,206 @@ function showFeedback(text) {
     box.classList.remove('hidden');
 }
 
-function handleDispatchRobot() {
+async function handleDispatchRobot() {
     if (DashboardData.emergencyStop) {
         showFeedback('Cannot dispatch robot while Emergency Stop is Activated.');
         return;
     }
-    const firstStop = DashboardData.dispatchQueue[0];
-    const dest = firstStop ? `${firstStop.room} ${firstStop.recipient}` : 'B-118 Michael Brown (RRM002)';
 
-    document.getElementById('robot-status-val').textContent = 'Delivering Mail';
-    document.getElementById('robot-location-val').textContent = 'Floor 2 - Corridor B';
-    document.getElementById('robot-dest-val').textContent = dest;
-    document.getElementById('robot-eta-val').textContent = '2 Minutes';
+    const workerId = sessionStorage.getItem('rrm_worker_id') || 'WRK001';
+    const pendingDeliveries = DashboardData.dispatchQueue.filter(
+        (d) => d.status === 'Processing' || d.status === 'Prepped' || d.status === 'Out for Delivery'
+    );
 
-    document.getElementById('nav-floor-val').textContent = 'Floor 2';
-    document.getElementById('nav-corridor-val').textContent = 'Corridor B';
-    document.getElementById('nav-room-val').textContent = firstStop ? firstStop.room : 'B-118';
-    document.getElementById('nav-route-val').textContent = 'Active';
+    if (pendingDeliveries.length === 0) {
+        showFeedback('No pending parcels in the Dispatch Queue.');
+        return;
+    }
 
-    document.getElementById('bat-charging-val').textContent = 'Not Charging';
-    document.getElementById('bat-dock-val').textContent = 'Away From Dock';
+    let emailedCount = 0;
 
-    showFeedback(`Robot dispatched to ${dest}.`);
+    for (const item of pendingDeliveries) {
+        const creds = item.qr_token && item.backup_pin
+            ? {
+                qrToken: item.qr_token,
+                backupPin: item.backup_pin,
+                qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(item.qr_token)}`
+              }
+            : generateDeliveryCredentials();
+
+        let emailSentFlag = item.qr_email_sent;
+
+        if (!emailSentFlag && window.emailjs && EMAILJS_PUBLIC_KEY !== 'YOUR_EMAILJS_PUBLIC_KEY') {
+            try {
+                await emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, {
+                    to_name: item.recipient_name,
+                    to_email: item.recipient_email,
+                    tracking_id: item.tracking_id,
+                    room_number: item.room,
+                    compartment_number: String(item.compartment_number || '1'),
+                    qr_code_url: creds.qrCodeUrl,
+                    backup_pin: creds.backupPin
+                });
+                emailSentFlag = true;
+                emailedCount++;
+            } catch (err) {
+                console.error('EmailJS Error:', err);
+            }
+        }
+
+        await supabaseClient
+            .from('deliveries')
+            .update({
+                status: 'Out for Delivery',
+                qr_token: creds.qrToken,
+                backup_pin: creds.backupPin,
+                qr_email_sent: emailSentFlag,
+                dispatched_by: workerId,
+                dispatched_at: new Date().toISOString()
+            })
+            .eq('tracking_id', item.tracking_id);
+
+        if (item.compartment_number) {
+            await supabaseClient
+                .from('compartments')
+                .update({
+                    status: 'Out for Delivery',
+                    is_locked: true,
+                    collection_state: 'Awaiting Collection',
+                    verification_state: 'QR Code Issued',
+                    current_tracking_id: item.tracking_id
+                })
+                .eq('compartment_number', item.compartment_number);
+        }
+    }
+
+    const firstStop = pendingDeliveries[0];
+    const dest = firstStop ? `${firstStop.room} ${firstStop.recipient_name} (${firstStop.tracking_id})` : 'Y8-118 Michael Brown (RRM002)';
+
+    await supabaseClient
+        .from('robot_status')
+        .update({
+            status: 'Delivering Mail',
+            current_location: 'Floor 2 - Corridor B',
+            destination: dest,
+            eta: '2 Minutes',
+            floor: 'Floor 2',
+            corridor: 'Corridor B',
+            target_room: firstStop ? firstStop.room : 'Y8-118',
+            route_state: 'Active',
+            charging_state: 'Not Charging',
+            dock_state: 'Away From Dock'
+        })
+        .eq('id', 1);
+
+    await refreshWorkerDashboardData();
+    showFeedback(
+        `Robot dispatched to ${dest}. Unique QR & 4-digit PIN saved (${emailedCount} new QR email(s) sent).`
+    );
 }
 
-function handleRecallToDock() {
+async function handleRecallToDock() {
     if (DashboardData.emergencyStop) {
         showFeedback('Cannot recall robot while Emergency Stop is Activated.');
         return;
     }
-    document.getElementById('robot-status-val').textContent = 'Returning To Dock';
-    document.getElementById('robot-location-val').textContent = 'Post Room Dock (Ground Floor)';
-    document.getElementById('robot-dest-val').textContent = 'Post Room Dock';
-    document.getElementById('robot-eta-val').textContent = '0 Minutes';
 
-    document.getElementById('nav-floor-val').textContent = 'Ground Floor';
-    document.getElementById('nav-corridor-val').textContent = 'Post Room Dock';
-    document.getElementById('nav-room-val').textContent = 'Post Room';
-    document.getElementById('nav-route-val').textContent = 'Docked';
+    await supabaseClient
+        .from('robot_status')
+        .update({
+            status: 'Returning To Dock',
+            current_location: 'Post Room Dock (Ground Floor)',
+            destination: 'Post Room Dock',
+            eta: '0 Minutes',
+            floor: 'Ground Floor',
+            corridor: 'Post Room Dock',
+            target_room: 'Post Room',
+            route_state: 'Docked',
+            charging_state: 'Charging',
+            dock_state: 'Docked'
+        })
+        .eq('id', 1);
 
-    document.getElementById('bat-charging-val').textContent = 'Charging';
-    document.getElementById('bat-dock-val').textContent = 'Docked';
-
+    await refreshWorkerDashboardData();
     showFeedback('Robot recalled to Post Room Dock.');
 }
 
-function toggleEmergencyStop() {
-    DashboardData.emergencyStop = !DashboardData.emergencyStop;
+async function toggleEmergencyStop() {
+    const nextState = !DashboardData.emergencyStop;
     const btn = document.getElementById('btn-toggle-estop');
     const estopVal = document.getElementById('sys-estop-val');
     const motorsVal = document.getElementById('sys-motors-val');
 
-    if (DashboardData.emergencyStop) {
-        estopVal.textContent = 'Activated';
-        estopVal.className = 'font-bold text-[#D71920]';
-        motorsVal.textContent = 'Disabled';
-        document.getElementById('robot-status-val').textContent = 'Emergency Stop Activated';
-        document.getElementById('nav-route-val').textContent = 'Halted';
-        btn.textContent = 'Reset Emergency Stop';
-        btn.className = 'px-4 py-2.5 bg-white text-gray-900 border border-gray-400 text-sm font-bold cursor-pointer';
-        showFeedback('Emergency Stop Activated. Drive motors disabled.');
+    await supabaseClient
+        .from('robot_status')
+        .update({
+            emergency_stop: nextState,
+            status: nextState ? 'Emergency Stop Activated' : 'Delivering Mail',
+            route_state: nextState ? 'Halted' : 'Active'
+        })
+        .eq('id', 1);
+
+    if (nextState) {
+        if (estopVal) { estopVal.textContent = 'Activated'; estopVal.className = 'font-bold text-[#D71920]'; }
+        if (motorsVal) motorsVal.textContent = 'Disabled';
+        if (btn) {
+            btn.textContent = 'Reset Emergency Stop';
+            btn.className = 'px-4 py-2.5 bg-white text-gray-900 border border-gray-400 text-sm font-bold cursor-pointer';
+        }
     } else {
-        estopVal.textContent = 'Not Activated';
-        estopVal.className = 'font-bold text-gray-900';
-        motorsVal.textContent = 'Online';
-        document.getElementById('robot-status-val').textContent = 'Delivering Mail';
-        document.getElementById('nav-route-val').textContent = 'Active';
-        btn.textContent = 'Activate Emergency Stop';
-        btn.className = 'px-4 py-2.5 bg-[#D71920] text-white text-sm font-bold cursor-pointer';
-        showFeedback('Emergency Stop Reset. Motor controllers online.');
+        if (estopVal) { estopVal.textContent = 'Not Activated'; estopVal.className = 'font-bold text-gray-900'; }
+        if (motorsVal) motorsVal.textContent = 'Online';
+        if (btn) {
+            btn.textContent = 'Activate Emergency Stop';
+            btn.className = 'px-4 py-2.5 bg-[#D71920] text-white text-sm font-bold cursor-pointer';
+        }
     }
+
+    await refreshWorkerDashboardData();
+    showFeedback(nextState ? 'Emergency Stop Activated. Drive motors disabled.' : 'Emergency Stop Reset. Motor controllers online.');
+}
+
+function injectVerificationKioskBar() {
+    const feedbackBox = document.getElementById('action-feedback');
+    if (!feedbackBox || document.getElementById('rrm-verify-kiosk')) return;
+
+    const kiosk = document.createElement('div');
+    kiosk.id = 'rrm-verify-kiosk';
+    kiosk.className = 'mb-6 p-4 bg-white border border-gray-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+    kiosk.innerHTML = `
+        <div>
+            <p class="text-xs font-black uppercase tracking-wider text-[#D71920]">Robot Collection Verification Kiosk</p>
+            <p class="text-xs text-slate-600">Enter a recipient's QR Token (e.g. RRM-9941-X8K2) or 4-digit PIN (e.g. 6610) to unlock compartment & mark Delivered.</p>
+        </div>
+        <div class="flex items-center gap-2">
+            <input id="kiosk-code-input" type="text" placeholder="QR Token or 4-Digit PIN" class="px-3 py-2 border border-gray-400 text-sm font-mono uppercase focus:outline-none" />
+            <button type="button" onclick="handleVerifyDeliveryCode()" class="px-4 py-2 bg-[#111111] text-white text-xs font-bold uppercase cursor-pointer">
+                Verify & Unlock
+            </button>
+        </div>
+    `;
+    feedbackBox.parentNode.insertBefore(kiosk, feedbackBox.nextSibling);
+}
+
+async function handleVerifyDeliveryCode() {
+    const input = document.getElementById('kiosk-code-input');
+    const code = input ? input.value.trim() : '';
+    if (!code) {
+        showFeedback('Please enter a QR token or 4-digit backup PIN to verify.');
+        return;
+    }
+
+    const { data, error } = await supabaseClient.rpc('verify_delivery_code', { p_code: code });
+    if (error || !data || !data.success) {
+        showFeedback(data?.message || error?.message || 'Verification failed.');
+        return;
+    }
+
+    if (input) input.value = '';
+    await refreshWorkerDashboardData();
+    showFeedback(
+        `VERIFIED! Delivery ${data.tracking_id} for ${data.recipient_name} (Room ${data.room}) marked Delivered & Compartment ${data.compartment_number} unlocked.`
+    );
 }
 
 function renderCompartments() {
@@ -795,21 +941,22 @@ function renderCompartments() {
     if (!container) return;
 
     container.innerHTML = DashboardData.compartments.map(comp => {
-        if (comp.status === 'Empty') {
+        const linkedDelivery = DashboardData.dispatchQueue.find(d => d.tracking_id === comp.current_tracking_id);
+        if (comp.status === 'Empty' || !linkedDelivery) {
             return `
                 <div class="p-4 border border-gray-300 bg-[#F2F2F2]/60 text-sm">
-                    <p class="font-bold text-gray-900">Compartment ${comp.number}</p>
+                    <p class="font-bold text-gray-900">Compartment ${comp.compartment_number}</p>
                     <p class="text-slate-600 mt-1">Status: <span class="font-semibold text-gray-900">Empty</span></p>
                 </div>
             `;
         }
         return `
             <div class="p-4 border border-gray-300 bg-white text-sm">
-                <p class="font-bold text-gray-900">Compartment ${comp.number}</p>
+                <p class="font-bold text-gray-900">Compartment ${comp.compartment_number}</p>
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-1.5 text-slate-600">
-                    <p>Recipient: <span class="font-semibold text-gray-900">${comp.recipient}</span></p>
-                    <p>Contents: <span class="font-semibold text-gray-900">${comp.contents}</span></p>
-                    <p>Status: <span class="font-semibold text-gray-900">${comp.status}</span></p>
+                    <p>Recipient: <span class="font-semibold text-gray-900">${linkedDelivery.recipient_name}</span></p>
+                    <p>Contents: <span class="font-semibold text-gray-900">${linkedDelivery.contents}</span></p>
+                    <p>Status: <span class="font-semibold text-gray-900">${linkedDelivery.status}</span></p>
                 </div>
             </div>
         `;
@@ -825,7 +972,7 @@ function switchTab(tabId, clickedTab) {
     document.querySelectorAll('.tab-panel').forEach(panel => {
         panel.classList.add('hidden');
     });
-    document.getElementById(`tab-${tabId}`).classList.remove('hidden');
+    document.getElementById(`tab-${tabId}`)?.classList.remove('hidden');
 }
 
 function renderDispatchQueue() {
@@ -834,11 +981,19 @@ function renderDispatchQueue() {
 
     tbody.innerHTML = DashboardData.dispatchQueue.map((item, idx) => `
         <tr>
-            <td class="py-3 px-3 font-semibold text-gray-900">${item.recipient}</td>
+            <td class="py-3 px-3 font-semibold text-gray-900">
+                ${item.recipient_name} (${item.tracking_id})
+                <span class="block text-xs text-slate-500">Status: ${item.status}${item.backup_pin && !item.code_expired ? ` • PIN: ${item.backup_pin}` : ''}</span>
+            </td>
             <td class="py-3 px-3 text-gray-800">${item.room}</td>
             <td class="py-3 px-3 text-gray-800">${item.priority}</td>
             <td class="py-3 px-3 font-bold text-gray-900">${idx + 1}</td>
             <td class="py-3 px-3 text-right space-x-2">
+                ${item.status === 'Out for Delivery' ? `
+                    <button type="button" onclick="handleQuickMarkDelivered('${item.backup_pin || item.qr_token}')" class="px-3 py-1 bg-[#111111] text-white text-xs font-bold cursor-pointer">
+                        Mark Delivered
+                    </button>
+                ` : ''}
                 <button type="button" onclick="moveQueueItem(${idx}, -1)" ${idx === 0 ? 'disabled class="px-3 py-1 border border-gray-200 text-xs text-gray-400"' : 'class="px-3 py-1 border border-gray-300 text-xs font-semibold text-gray-900 bg-white cursor-pointer"'}>
                     Move Up
                 </button>
@@ -850,16 +1005,31 @@ function renderDispatchQueue() {
     `).join('');
 }
 
-function moveQueueItem(index, direction) {
+async function handleQuickMarkDelivered(code) {
+    const { data } = await supabaseClient.rpc('verify_delivery_code', { p_code: code });
+    if (data?.success) {
+        await refreshWorkerDashboardData();
+        showFeedback(`Delivery ${data.tracking_id} marked Delivered and Compartment ${data.compartment_number} unlocked.`);
+    }
+}
+
+async function moveQueueItem(index, direction) {
     const newIndex = index + direction;
     if (newIndex < 0 || newIndex >= DashboardData.dispatchQueue.length) return;
     const [moved] = DashboardData.dispatchQueue.splice(index, 1);
     DashboardData.dispatchQueue.splice(newIndex, 0, moved);
-    renderDispatchQueue();
-    showFeedback(`Updated delivery order for ${moved.recipient} (${moved.room}).`);
+
+    for (let i = 0; i < DashboardData.dispatchQueue.length; i++) {
+        await supabaseClient
+            .from('deliveries')
+            .update({ queue_order: i + 1 })
+            .eq('tracking_id', DashboardData.dispatchQueue[i].tracking_id);
+    }
+    await refreshWorkerDashboardData();
+    showFeedback(`Updated delivery order for ${moved.recipient_name} (${moved.room}).`);
 }
 
-function reorderRouteByPriority() {
+async function reorderRouteByPriority() {
     const weight = { High: 1, Normal: 2, Low: 3 };
     DashboardData.dispatchQueue.sort((a, b) => {
         if (weight[a.priority] !== weight[b.priority]) {
@@ -867,36 +1037,64 @@ function reorderRouteByPriority() {
         }
         return a.room.localeCompare(b.room);
     });
-    renderDispatchQueue();
+    for (let i = 0; i < DashboardData.dispatchQueue.length; i++) {
+        await supabaseClient
+            .from('deliveries')
+            .update({ queue_order: i + 1 })
+            .eq('tracking_id', DashboardData.dispatchQueue[i].tracking_id);
+    }
+    await refreshWorkerDashboardData();
     showFeedback('Route reordered by priority and floor/room sequence.');
 }
 
-function addNewParcel(event) {
+async function addNewParcel(event) {
     event.preventDefault();
-    const recipient = document.getElementById('input-recipient').value.trim();
-    const room = document.getElementById('input-room').value.trim();
+    const recipientName = document.getElementById('input-recipient').value.trim();
+    const room = document.getElementById('input-room').value.trim().toUpperCase();
     const priority = document.getElementById('input-priority').value;
     const compNum = parseInt(document.getElementById('input-compartment').value, 10);
+    const emailField = document.getElementById('input-email');
+    const recipientEmail = emailField && emailField.value.trim()
+        ? emailField.value.trim().toLowerCase()
+        : `${recipientName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@royalrobotmail.com`;
 
-    if (!recipient || !room) return;
+    if (!recipientName || !room) return;
 
-    DashboardData.dispatchQueue.push({ recipient, room, priority });
+    const trackingId = 'RRM' + Math.floor(100 + Math.random() * 900);
+    const nextOrder = DashboardData.dispatchQueue.length + 1;
 
-    const comp = DashboardData.compartments.find(c => c.number === compNum);
-    if (comp) {
-        comp.recipient = recipient;
-        comp.contents = priority === 'High' ? 'Parcel' : 'Letter';
-        comp.status = 'Loaded';
-        comp.doorState = 'Locked';
-        comp.collectionState = 'Pending';
-        comp.verification = 'QR Code Issued';
+    const { error } = await supabaseClient.from('deliveries').insert({
+        tracking_id: trackingId,
+        recipient_name: recipientName,
+        recipient_email: recipientEmail,
+        room,
+        contents: `${priority === 'High' ? 'Parcel' : 'Letter'} (${trackingId})`,
+        priority,
+        queue_order: nextOrder,
+        compartment_number: compNum,
+        status: 'Processing'
+    });
+
+    if (error) {
+        showFeedback(`Database Error: ${error.message}`);
+        return;
     }
 
-    renderDispatchQueue();
-    renderCompartments();
-    renderCollections();
+    await supabaseClient
+        .from('compartments')
+        .update({
+            status: 'Loaded',
+            is_locked: true,
+            is_open: false,
+            collection_state: 'Pending',
+            verification_state: 'Awaiting Dispatch',
+            current_tracking_id: trackingId
+        })
+        .eq('compartment_number', compNum);
+
     event.target.reset();
-    showFeedback(`Added ${recipient} (${room}) to Dispatch Queue and Compartment ${compNum}.`);
+    await refreshWorkerDashboardData();
+    showFeedback(`Added ${recipientName} (${room} • ${trackingId}) to Dispatch Queue and Compartment ${compNum}.`);
 }
 
 function renderFailedDeliveries() {
@@ -937,10 +1135,10 @@ function renderCollections() {
 
     tbody.innerHTML = DashboardData.compartments.map(comp => `
         <tr>
-            <td class="py-3 px-3 font-bold text-gray-900">Compartment ${comp.number}</td>
-            <td class="py-3 px-3 text-gray-800">${comp.doorState}</td>
-            <td class="py-3 px-3 text-gray-800">${comp.collectionState}</td>
-            <td class="py-3 px-3 text-gray-800">${comp.verification}</td>
+            <td class="py-3 px-3 font-bold text-gray-900">Compartment ${comp.compartment_number}</td>
+            <td class="py-3 px-3 text-gray-800">${comp.is_locked ? 'Locked' : (comp.is_open ? 'Unlocked / Open' : 'Closed')}</td>
+            <td class="py-3 px-3 text-gray-800">${comp.collection_state}</td>
+            <td class="py-3 px-3 text-gray-800">${comp.verification_state}</td>
         </tr>
     `).join('');
 }
