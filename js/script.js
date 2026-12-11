@@ -3,6 +3,8 @@
    Strict Role Separation & Integrated Test Datasets
    ========================================================================== */
 
+const SUPABASE_URL = 'https://mnzdzjgfoaereumdbxwc.supabase.co/rest/v1/';
+
 /* =======================================
    CUSTOMER TEST DATA
    ======================================= */
